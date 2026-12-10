@@ -1,0 +1,401 @@
+---
+title: "quarto_2026_27_faculty_counts"
+format: html
+---
+
+```{r}
+library(tidyverse)
+library(janitor)
+library(DBI)
+library(odbc)
+library(openxlsx2)
+```
+
+```{r}
+snowflake_con <- DBI::dbConnect(odbc::odbc(), dsn = "Snowflake", warehouse = "COMPUTE_WH")
+```
+
+## Faculty Counts data
+
+```{r}
+df_faculty_counts <- read_xlsx(file = "faculty_counts_v_2_0.xlsx")
+```
+
+## df_build_person_latest
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_build_person_latest
+
+select 
+  p.id as intref, 
+  p.state_province, 
+  p.state_province_desc, 
+  p.address_type, 
+  p.address_type_desc,
+  p.visa_type, 
+  p.visa_type_desc
+from _STAGE.BUILD.PERSON_LATEST p
+where p.id in (select employee_id::varchar from _RAW.WORKDAY.DU_HR_FREEZE_2026 where faculty_type is not null);
+```
+
+## df_ipeds_fac_and_admin
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_ipeds_fac_and_admin
+
+select
+    w.employee_id as intref, 
+    w.faculty_type, 
+    w.tenure, 
+    w.academic_track_types, 
+    w.academic_tenure_statuses,
+    w."Academic Rank (Primary Academic Appointment)" as academic_rank, 
+    w."Rank Order/Code" as rank_code,
+    w.employee_type, 
+    w.employee_status, 
+    w.full_or_part_time,
+    w.full_time_equivalency,
+    w.current_annual_base_pay, 
+    w.current_hourly_rate, 
+    w.number_of_pays, 
+    w.position_contract_type_desc,
+    w.original_hire_date, 
+    w.current_hire_date, 
+    w.current_position_effective_date,
+    w.academic_tenure_track_start_date,
+    w.academic_tenure_date,
+    w.birth_date, 
+    w.gender, 
+    w.ipeds_ethnicity, 
+    w.primary_ethnicity_desc, 
+    w.citizenship_status,
+    w.ipeds_job_classification_name, 
+    w.supervisory_organization, 
+    w.position_title, 
+    w.freeze_date,
+    i.academic_rank_mapping, 
+    i.highest_degree_received, 
+    i.degrees, 
+    i.annual_work_period,
+    i."Academic Unit - Primary Appointment" as academic_unit,
+    i."Total Base Pay Annualized - Amount" as base_pay_annualized
+from _RAW.WORKDAY.DU_HR_FREEZE_2026 w
+left join _RAW.SPREADSHEETS.WORKDAY_IPEDS_FAC_AND_ADMIN i on i.employee_id = w.employee_id
+where w.faculty_type is not null;
+```
+
+## Course Data
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_course_freeze
+
+select
+    c.academic_period, 
+    c.academic_period_desc, 
+    c.course_reference_number, 
+    c.subject, c.course_number,
+    c.course_identification, 
+    c.title_short_desc, 
+    c.schedule, 
+    c.schedule_desc, 
+    c.status, 
+    c.status_desc,
+    c.department, 
+    c.department_desc, 
+    c.min_credits, 
+    c.max_credits, 
+    c.credit_hrs_ovr,
+    c.actual_enrollment, 
+    c.instructor_count, 
+    c.percentage_of_responsibility,
+    c.section_cross_list, 
+    c.cross_list1_crn, 
+    c.cross_list2_crn, 
+    c.cross_list3_crn,
+    c.primary_instructor_id, 
+    c.primary_instructor, 
+    c.primary_instructor_dept,
+    c.instructor2_id, 
+    c.instructor2, 
+    c.instructor3_id, 
+    c.instructor3,
+    c.freeze_date
+from _RAW.BANNER.DU_ODS_DU_COURSE_FREEZE_20260922 c
+where c.academic_period = '202640';
+```
+
+
+## Cleaning Data
+
+```{r}
+df_faculty_counts <- df_faculty_counts |>
+  clean_names()
+
+df_ipeds_fac_and_admin <- df_ipeds_fac_and_admin |>
+  clean_names() 
+
+df_course_freeze <- df_course_freeze |>
+  clean_names()
+
+df_build_person_latest <- df_build_person_latest |>
+  clean_names()
+```
+
+
+## Course Credit Hours Calculation
+
+```{r}
+df_credit_hours <- df_course_freeze |>
+  select(
+    academic_period,
+    course_reference_number,
+    primary_instructor_id,
+    max_credits
+  ) |>
+  filter(
+    academic_period == "202640",
+    !is.na(primary_instructor_id),
+    primary_instructor_id != "888888888"
+  ) |>
+  mutate(max_credits = as.numeric(max_credits)) |>
+  distinct() |>
+  group_by(primary_instructor_id) |>
+  summarise(
+    total_courses = n_distinct(course_reference_number),
+    total_credits = sum(max_credits, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+```
+
+## Building CUPA dataset
+
+```{r}
+df_cupa_dataset <- df_faculty_counts |>
+  mutate(
+    intref = as.character(employee_id),
+    facultyType = NA_character_,
+    CIP = NA_character_,
+    rank_desc = academic_rank,
+    sal = total_base_pay_annualized_amount,
+    paypercredit = NA_real_,
+    credithours = NA_real_,
+    yearofrank = academic_tenure_track_start_date,
+    yearofentry = lubridate::year(original_hire_date),
+    yearofbirth = NA_integer_,
+    gender = gender,
+    ethnicity = ipeds_ethnicity,
+    H1Bstatus = citizenship_status,
+    StateofResidence = NA_character_,
+    highestDegree = highest_degree_received
+  ) |>
+  select(
+    intref,
+    facultyType,
+    job_family,
+    CIP,
+    rank_desc,
+    sal,
+    paypercredit,
+    credithours,
+    yearofrank,
+    yearofentry,
+    yearofbirth,
+    gender,
+    ethnicity,
+    H1Bstatus,
+    StateofResidence,
+    highestDegree
+  ) |>
+  distinct()
+
+# updating rank_code
+df_cupa_dataset <- df_cupa_dataset |>
+  select(-any_of("rank_desc.y")) |>
+  mutate(
+    sal = readr::parse_number(sal),
+    rank_code = case_when(
+      rank_desc == "Professor" ~ 1L,
+      rank_desc == "Associate Professor" ~ 2L,
+      rank_desc == "Assistant Professor" ~ 3L,
+      rank_desc == "New Assistant Professor" ~ 4L,
+      TRUE ~ NA_integer_
+    )
+  ) |>
+  relocate(rank_code, .before = rank_desc) |>
+  relocate(sal, .before = paypercredit)
+
+# adding birth year and ipeds ethnicity
+df_cupa_dataset <- df_cupa_dataset |>
+  left_join(df_ipeds_fac_and_admin |>
+              select(intref, birth_date, ipeds_ethnicity), 
+            join_by(intref == intref)) |>
+  select(-yearofbirth, -ethnicity) |>
+  rename(yearofbirth = birth_date,
+         ethnicity = ipeds_ethnicity) |>
+  mutate(yearofbirth = as.integer(str_sub(yearofbirth, 1, 4))) |>
+  relocate(yearofbirth, .before = gender) |>
+  relocate(ethnicity, .before = H1Bstatus)
+
+# adding credit hour data
+df_cupa_dataset <- df_cupa_dataset |>
+  left_join(df_credit_hours |>
+              select(primary_instructor_id, total_credits),
+            join_by(intref == primary_instructor_id)) |>
+  relocate(total_credits, .after = sal)
+
+# Adding state of residence
+df_cupa_dataset <- df_cupa_dataset |>
+  select(-any_of("StateofResidence")) |>
+  left_join(
+    df_build_person_latest |>
+      select(
+        intref,
+        StateofResidence = state_province
+      ) |>
+      distinct(),
+    by = join_by(intref),
+    relationship = "many-to-one"
+  ) |>
+  relocate(StateofResidence, .after = H1Bstatus)
+```
+
+### Re-Coding Fields 
+
+```{r}
+df_cupa_dataset <- df_cupa_dataset |>
+  mutate(rank = paste(rank_code, rank_desc, sep = " ")) |>
+  relocate(rank, .before = rank_code) |>
+  mutate(
+    sal = as.numeric(sal),
+    # combine rank_code and rank_desc to generate CUPA rank
+    rank = case_when(
+      rank == "1 Professor" ~ "1 Professor",
+      rank == "2 Associate Professor" ~  "2 Associate Professor",
+      rank == "3 Assistant Professor" ~ "3 Assistant Professor",
+      rank == "NA Visiting Assistant Professor" ~ "3 Assistant Professor",
+      rank == "NA Instructor" ~ "Hand Check",
+      rank == "NA Visiting Instructor" ~ "Hand Check",
+      rank == "NA NA" ~ "Hand Check",
+      TRUE ~ "Hand Check"
+    ),
+    # gender
+    gender = case_when(
+      gender == "Female" ~ "Female",
+      gender == "Male" ~ "Male",
+      gender %in% c(
+        "Nonbinary",
+        "Non-binary",
+        "Non-Binary",
+        "Nonbinary/Other",
+        
+        "Other"
+      ) ~ "Nonbinary/Other",
+      gender == "Preferred Not to Answer" ~ "Unknown",
+      TRUE ~ "Unknown"
+    ),
+    # Race and ethnicity
+    ethnicity = case_when(
+      ethnicity == "W" ~ "WHT",
+      ethnicity == "B" ~ "BAA",
+      ethnicity == "H" ~ "HOL",
+      ethnicity == "A" ~ "ASN",
+      ethnicity == "I" ~ "AIA",
+      ethnicity == "P" ~ "HPI",
+      ethnicity == "M" ~ "TWO",
+      ethnicity == "U" ~ "UNK",
+      ethnicity == "R" ~ "UNK",
+      TRUE ~ "UNK"
+    ),
+    # h1b status, I don't see any place where I can confirm someone is on h1b, only if they are or aren't a citizen/permanent resident
+    H1Bstatus = case_when(
+      H1Bstatus %in% c(
+        "Citizen (United States of America)",
+        "Permanent Resident (United States of America)",
+        "Naturalized Citizen (United States of America)"
+      ) ~ "No",
+      H1Bstatus %in% c(
+        "Visitor (United States of America)",
+        "Temporary Resident (United States of America)"
+      ) ~ "Unknown",
+      TRUE ~ "Unknown"
+    )
+  )
+```
+
+| CUPA Field | R Source Column | Source | Outstanding Work |
+|------------------|------------------|------------------|------------------|
+| `intref` | `employee_id` | `df_faculty_counts` | None |
+| `facultyType` | `academic_rank` | `df_faculty_counts` | Retain employment and tenure fields needed to classify TT, NT, NR, and AD |
+| `CIP` | `academic_unit_primary_appointment` (potential source) | `df_faculty_counts` | Obtain CIP crosswalk from Jana |
+| `rank` | `academic_rank` | `df_faculty_counts` | Identify new assistant professors; validate existing rank codes |
+| `sal` | `total_base_pay_annualized_amount` | `df_faculty_counts` | Validate 9- or 10-month salary basis, FTE, and reporting date |
+| `paypercredit` |  |  | Obtain total Fall adjunct compensation and calculate pay per credit |
+| `credithours` | `max_credits` | `df_course_freeze` | Calculate and join adjunct instructional credit hours; validate credit allocation |
+| `yearofrank` | `effective_date_for_current_position` | `df_faculty_counts` | Confirm date represents entry into current academic rank; extract year |
+| `yearofentry` | `original_hire_date` | `df_faculty_counts` | Locate or validate start date of current full-time non-tenure-track position |
+| `yearofbirth` | `birth_date` | `df_ipeds_fac_and_admin` | Check for missing or unmatched records |
+| `gender` | `gender` | `df_faculty_counts` | Recode to CUPA categories |
+| `ethnicity` | `ipeds_ethnicity` | `df_ipeds_fac_and_admin` | Recode to CUPA categories |
+| `H1Bstatus` | `citizenship_status` | `df_faculty_counts` | Obtain visa status for individuals not confirmed as US citizens |
+| `StateofResidence` |  | `df_build_person_latest` | Identify and join state of residence column |
+| `highestDegree` | `highest_degree_received` | `df_faculty_counts` | Investigate missing values and alternative sources; recode to CUPA categories |
+
+: CUPA Faculty Reporting Data Sources
+
+| Citizenship Status | CUPA Code | Rationale |
+|---|---|---|
+| Citizen (United States of America) | `No` | Does not require an H-1B visa |
+| Permanent Resident (United States of America) | `No` | Does not require an H-1B visa |
+| Naturalized Citizen (United States of America) | `No` | Does not require an H-1B visa |
+| Visitor (United States of America) | `Unknown` | Specific visa classification is unknown |
+| Temporary Resident (United States of America) | `Unknown` | May hold an H-1B or another visa classification |
+| `NA` | `Unknown` | Missing citizenship information |
+
+: Citizenship Status to CUPA H-1B Status Crosswalk {#tbl-cupa-h1b-crosswalk}
+
+# Data to check with Kim
+
+```{r}
+library(openxlsx2)
+
+write_xlsx(
+  list(
+    CUPA_Faculty = df_cupa_dataset,
+
+    job_family_check = df_cupa_dataset |>
+      filter(
+        str_detect(job_family, regex("admin|sos", ignore_case = TRUE))
+      )
+  ),
+  file = "check_CUPA_Faculty_2026.xlsx"
+)
+```
+
+what rank should people who are sos casual get? (academic_rank in faculty counts)
+D02014795
+
+filter to remove these people, or give them instructor
+
+what rank should admin get? (academic_rank in faculty counts)
+D01013806
+
+double check that the data source is right
+
+highest degree?
+
+Double check that the file I'm using is right.
+
+how do we resolve people who are tenure and have no yearofrank value?
+D02014795
+
+double check file
+
+Do independent study courses count towards faculty credit load?
+D00165912
+
+we don't pay per credit; we might not need this as this is based on credits; music instructors might be the only folks we need to look at
+
+Actually meant to share this with you! I had a really cool conversation with Art Steinmetz (former CEO of Oppenheimer and on the Board of Trustees for Denison) and he has been building Shiny apps to help with enrollment numbers. He mentioned that with “RushTok” TikTok videos that schools like Denison are struggling with getting people to apply…or something along those lines

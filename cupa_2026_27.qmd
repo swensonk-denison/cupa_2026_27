@@ -1,0 +1,504 @@
+---
+title: "cupa_2026_27"
+format: html
+---
+
+```{r}
+library(tidyverse)
+library(janitor)
+library(DBI)
+library(odbc)
+```
+
+```{r}
+snowflake_con <- DBI::dbConnect(odbc::odbc(), dsn = "Snowflake", warehouse = "COMPUTE_WH")
+```
+
+## df_hr_freeze
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_hr_freeze
+
+select 
+  r.id as intref, 
+  r.rank, 
+  r.rank_desc, 
+  r.rank_begin_date, 
+  r.rank_action_date, 
+  r.rank_decision_desc
+from _RAW.BANNER.FACULTY_RANK_HISTORY r
+where r.id in (select employee_id::varchar from _RAW.WORKDAY.DU_HR_FREEZE_2026 where faculty_type is not null);
+```
+
+## df_ipeds_fac_and_admin
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_ipeds_fac_and_admin
+
+select
+    w.employee_id as intref, 
+    w.faculty_type, 
+    w.tenure, 
+    w.academic_track_types, 
+    w.academic_tenure_statuses,
+    w."Academic Rank (Primary Academic Appointment)" as academic_rank, 
+    w."Rank Order/Code" as rank_code,
+    w.employee_type, 
+    w.employee_status, 
+    w.full_or_part_time,
+    w.full_time_equivalency,
+    w.current_annual_base_pay, 
+    w.current_hourly_rate, 
+    w.number_of_pays, 
+    w.position_contract_type_desc,
+    w.original_hire_date, 
+    w.current_hire_date, 
+    w.current_position_effective_date,
+    w.academic_tenure_track_start_date,
+    w.academic_tenure_date,
+    w.birth_date, 
+    w.gender, 
+    w.ipeds_ethnicity, 
+    w.primary_ethnicity_desc, 
+    w.citizenship_status,
+    w.ipeds_job_classification_name, 
+    w.supervisory_organization, 
+    w.position_title, 
+    w.freeze_date,
+    i.academic_rank_mapping, 
+    i.highest_degree_received, 
+    i.degrees, 
+    i.annual_work_period,
+    i."Academic Unit - Primary Appointment" as academic_unit,
+    i."Total Base Pay Annualized - Amount" as base_pay_annualized
+from _RAW.WORKDAY.DU_HR_FREEZE_2026 w
+left join _RAW.SPREADSHEETS.WORKDAY_IPEDS_FAC_AND_ADMIN i on i.employee_id = w.employee_id
+where w.faculty_type is not null;
+```
+
+## df_course_freeze
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_course_freeze
+
+select
+    c.academic_period, 
+    c.academic_period_desc, 
+    c.course_reference_number, 
+    c.subject, c.course_number,
+    c.course_identification, 
+    c.title_short_desc, 
+    c.schedule, 
+    c.schedule_desc, 
+    c.status, 
+    c.status_desc,
+    c.department, 
+    c.department_desc, 
+    c.min_credits, 
+    c.max_credits, 
+    c.credit_hrs_ovr,
+    c.actual_enrollment, 
+    c.instructor_count, 
+    c.percentage_of_responsibility,
+    c.section_cross_list, 
+    c.cross_list1_crn, 
+    c.cross_list2_crn, 
+    c.cross_list3_crn,
+    c.primary_instructor_id, 
+    c.primary_instructor, 
+    c.primary_instructor_dept,
+    c.instructor2_id, 
+    c.instructor2, 
+    c.instructor3_id, 
+    c.instructor3,
+    c.freeze_date
+from _RAW.BANNER.DU_ODS_DU_COURSE_FREEZE_20260922 c
+where c.academic_period = '202640';
+```
+
+## df_build_person_latest
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_build_person_latest
+
+select 
+  p.id as intref, 
+  p.state_province, 
+  p.state_province_desc, 
+  p.address_type, 
+  p.address_type_desc,
+  p.visa_type, 
+  p.visa_type_desc
+from _STAGE.BUILD.PERSON_LATEST p
+where p.id in (select employee_id::varchar from _RAW.WORKDAY.DU_HR_FREEZE_2026 where faculty_type is not null);
+```
+
+## df_cip_mapping
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_cip_mapping
+
+select 
+  t.id as intref, 
+  t.primary_discipline, 
+  t.primary_discipline_desc,
+  t.appointment_discipline_desc, 
+  t.faculty_type_desc, 
+  t.appointment_effective_date
+from _RAW.BANNER.FACULTY_TRACKING t
+where t.id in (select employee_id::varchar from _RAW.WORKDAY.DU_HR_FREEZE_2026 where faculty_type is not null);
+```
+
+## df_coco_output
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_coco_output
+
+with fac as (
+    select
+        w.*,
+        employee_id::varchar                                         as emp_id,
+        try_to_number(replace(current_annual_base_pay::varchar, ',', ''), 12, 2) as base_pay,
+        try_to_number(full_time_equivalency::varchar, 6, 3)          as fte,
+        try_to_date(current_hire_date::varchar)                      as hire_dt,
+        try_to_date(current_position_effective_date::varchar)        as position_dt,
+        try_to_date(academic_tenure_track_start_date::varchar)       as tt_start_dt,
+        try_to_date(birth_date::varchar)                             as birth_dt
+    from _RAW.WORKDAY.DU_HR_FREEZE_2026 w
+    where w.faculty_type is not null
+),
+ipeds as (
+    select employee_id::varchar as emp_id, academic_rank_mapping, highest_degree_received,
+           "Academic Unit - Primary Appointment" as acad_unit
+    from _RAW.SPREADSHEETS.WORKDAY_IPEDS_FAC_AND_ADMIN
+    qualify row_number() over (partition by employee_id order by report_run_date desc) = 1
+),
+rank_start as (
+    select id, try_to_date(left(rank_begin_date, 10)) as rank_begin_dt
+    from _RAW.BANNER.FACULTY_RANK_HISTORY
+    qualify row_number() over (partition by id order by rank_begin_date desc) = 1
+),
+disc as (
+    select id, primary_discipline_desc
+    from _RAW.BANNER.FACULTY_TRACKING
+    qualify row_number() over (partition by id order by appointment_effective_date desc nulls last) = 1
+),
+fall_credits as (
+    select primary_instructor_id as instr_id,
+           sum(try_to_number(min_credits::varchar, 10, 2)) as credit_hours
+    from _RAW.BANNER.DU_ODS_DU_COURSE_FREEZE_20260922
+    where academic_period = '202640'
+      and primary_instructor_id is not null
+    group by 1
+),
+base as (
+    select
+        f.*,
+        i.academic_rank_mapping, i.highest_degree_received, i.acad_unit,
+        r.rank_begin_dt, d.primary_discipline_desc, c.credit_hours,
+        p.state_province, p.visa_type,
+        case
+            when f.full_or_part_time = 'P'  then 'AD'
+            when f.tenure in ('T', 'TT')    then 'TT'
+            else 'NT'
+        end as faculty_type_code
+    from fac f
+    left join ipeds i        on i.emp_id = f.emp_id
+    left join rank_start r   on r.id = f.emp_id
+    left join disc d         on d.id = f.emp_id
+    left join fall_credits c on c.instr_id = f.emp_id
+    left join _STAGE.BUILD.PERSON_LATEST p on p.id = f.emp_id
+)
+select
+    emp_id                                              as "intref",
+    faculty_type_code                                   as "facultyType",
+    null::varchar                                       as "CIP",              -- needs discipline/unit -> CIP 2020 lookup
+    primary_discipline_desc                             as "discipline_for_CIP_mapping",
+    acad_unit                                           as "acad_unit_for_CIP_mapping",
+    case when faculty_type_code = 'TT' then
+        case academic_rank_mapping
+            when 'Professor'           then 1
+            when 'Associate Professor' then 2
+            when 'Assistant Professor' then iff(year(hire_dt) = 2026, 4, 3)
+        end
+    end                                                 as "rank",
+    case when faculty_type_code <> 'AD'
+         then round(base_pay / nullif(fte, 0), 0)
+    end                                                 as "sal",
+    case when faculty_type_code = 'AD'
+         then round(base_pay / nullif(credit_hours, 0), 2)
+    end                                                 as "paypercredit",     -- assumes base pay = fall adjunct pay; verify
+    case when faculty_type_code = 'AD' then credit_hours end as "credithours",
+    case when faculty_type_code = 'TT'
+         then year(coalesce(rank_begin_dt, tt_start_dt, hire_dt))
+    end                                                 as "yearofrank",
+    case when faculty_type_code in ('NT', 'NR')
+         then year(coalesce(position_dt, hire_dt))
+    end                                                 as "yearofentry",
+    year(birth_dt)                                      as "yearofbirth",
+    case gender
+        when 'F' then 'Female'
+        when 'M' then 'Male'
+        when 'Non-Binary Or Other' then 'Nonbinary/Other'
+        else 'Unknown'
+    end                                                 as "gender",
+    case ipeds_ethnicity
+        when 'W' then 'WHT'
+        when 'B' then 'BAA'
+        when 'H' then 'HOL'
+        when 'A' then 'ASN'
+        when 'I' then 'AIA'
+        when 'P' then 'HPI'
+        when 'M' then 'TWO'
+        else 'UNK'                                      -- includes R (nonresident) and U (unknown)
+    end                                                 as "ethnicity",
+    case
+        when visa_type ilike 'H1%' or visa_type ilike 'H-1%' then 'Yes'
+        when citizenship_status ilike '%Citizen%' or citizenship_status ilike 'Permanent%' then 'No'
+        else 'Unknown'
+    end                                                 as "H1Bstatus",
+    state_province                                      as "StateofResidence",
+    case
+        when highest_degree_received in ('PhD', 'EdD', 'DMA', 'JD', 'MD') then 'Doctoral'
+        when highest_degree_received in ('MA', 'MS', 'MFA', 'MBA', 'MEd', 'MM') then 'Masters'
+        when highest_degree_received in ('BA', 'BS', 'BBA', 'BFA') then 'Bachelors'
+        when highest_degree_received in ('AA', 'AS') then 'Associates'
+        else 'Unknown'
+    end                                                 as "highestDegree",
+    iff(faculty_type ilike '%Chair%', 'Yes', 'No')      as "deptHead",
+    null::varchar                                       as "salSup",           -- no source found
+    null::number                                        as "supAmt",           -- no source found
+    null::varchar                                       as "summerCov",        -- no source found
+    null::number                                        as "summerPay",        -- no source found
+    null::varchar                                       as "courseRelief",     -- no source found
+    null::number                                        as "courseHours"       -- no source found
+from base
+order by "facultyType", "intref";
+```
+
+## df_faculty_counts
+
+```{sql}
+#| connection: snowflake_con
+#| output.var: df_faculty_counts
+
+SELECT * FROM _raw.spreadsheets.workday_ipeds_fac_and_admin 
+WHERE JOB_FAMILY_GROUP = 'Faculty Family Group';
+
+-- Seats offered vs. seats filled by academic year (non-Summer), long format
+WITH seats AS (
+    SELECT
+        ACADEMIC_YEAR_DESC,
+        COALESCE(SUM(TRY_TO_NUMBER(MAXIMUM_ENROLLMENT)), 0) AS "Total_seats_max",
+        COALESCE(SUM(TRY_TO_NUMBER(ACTUAL_ENROLLMENT)), 0)  AS "Total_seats_filled"
+    FROM _raw.banner.DU_ODS_DU_COURSE_FREEZE_20260922
+    WHERE ACADEMIC_PERIOD_DESC NOT ILIKE '%Summer%'
+      AND SCHEDULE_DESC IN ('Lecture', 'Independent', 'Workshop/Studio', 'Combination Lecture/Lab',
+                            'Seminar', 'Activity', 'Internship', 'Advanced Placement',
+                            'Colloquium', 'Laboratory', 'Distance Education', 'Field Experience')  -- edit to selected class types
+    GROUP BY ACADEMIC_YEAR_DESC
+)
+SELECT ACADEMIC_YEAR_DESC, "Type", "Number of students"
+FROM seats
+UNPIVOT ("Number of students" FOR "Type" IN ("Total_seats_max", "Total_seats_filled"))
+ORDER BY ACADEMIC_YEAR_DESC, "Type";
+
+SELECT 
+    primary_instructor_id,
+    primary_instructor -- Replace with only the specific columns you want to keep
+FROM 
+    _raw.banner.DU_ODS_DU_COURSE_FREEZE_20260922 
+WHERE ACADEMIC_PERIOD = '202640'
+AND PRIMARY_instructor_id != '888888888'
+QUALIFY 
+    ROW_NUMBER() OVER (
+        PARTITION BY primary_instructor_id 
+        ORDER BY primary_instructor_id ASC
+    ) = 1;
+
+
+// Query to get all faculty — workday as the big list
+
+WITH freeze AS (
+    SELECT 
+        primary_instructor_id
+    FROM 
+        _raw.banner.DU_ODS_DU_COURSE_FREEZE_20260922
+    WHERE ACADEMIC_PERIOD = '202640'
+      AND PRIMARY_instructor_id != '888888888'
+    QUALIFY 
+        ROW_NUMBER() OVER (
+            PARTITION BY primary_instructor_id 
+            ORDER BY primary_instructor_id ASC
+        ) = 1
+)
+
+SELECT 
+    w.EMPLOYEE_ID,
+    w.LAST_NAME,
+    w.FIRST_NAME,
+    CASE WHEN w.JOB_FAMILY_GROUP = 'Faculty Family Group' THEN 'Y' ELSE 'N' END AS IS_FACULTY_FAMILY_GROUP,
+    CASE WHEN f.primary_instructor_id IS NOT NULL THEN 'Y' ELSE 'N' END AS IS_TEACHING_A_COURSE,
+    NULL AS "Kim's Flag",
+    -- Report / Count columns
+    w.REPORT_RUN_DATE                       AS "Report_Run",
+    NULL                                    AS "Corrected Count (Kim)",
+    NULL                                    AS "IPEDS/CDS Count_FINAL",
+    NULL                                    AS "FINAL_FINAL_Count",
+    w.EMPLOYEE_ID                           AS "ID",
+    w.EMPLOYEE                              AS "Name_Final",
+    -- CRS columns
+    NULL                                    AS "CRS_ID",
+    NULL                                    AS "CRS_Data_Status",
+    -- FRZ columns
+    NULL                                    AS "FRZ_ID",
+    NULL                                    AS "FRZ_Data_Status",
+    NULL                                    AS "FRZ_Data_Status_Final",
+    -- SS columns
+    NULL                                    AS "SS_ID",
+    NULL                                    AS "SS_Data_Status",
+    NULL                                    AS "SS_IPEDS/CDS Count",
+    NULL                                    AS "SS_D#",
+    NULL                                    AS "SS_Name",
+    NULL                                    AS "SS_CMU_Count",
+    NULL                                    AS "SS_Position_Count",
+    NULL                                    AS "SS_Emp Class code_Max",
+    NULL                                    AS "SS_HR FTE_Sum",
+    NULL                                    AS "SS_Teaching FTE (Fact book)_Sum",
+    -- HR columns
+    w.EMPLOYEE_ID                           AS "HR_Employee ID",
+    w.EMPLOYEE_TYPE                         AS "HR_Employee Type",
+    w.JOB_FAMILY_GROUP                      AS "HR_Job Family Group",
+    w.JOB_FAMILY                            AS "HR_Job Family",
+    w.JOB_PROFILE                           AS "HR_Job Profile",
+    w.POSITION                              AS "HR_Position Title",
+    NULL                                    AS "HR_Position Change Type",
+    w.END_EMPLOYMENT_DATE                   AS "HR_Position End Date",
+    w.COST_CENTER                           AS "HR_Cost Center - Name",
+    w.SUPERVISORY_ORGANIZATION              AS "HR_Supervisory Organization",
+    NULL                                    AS "HR_Manager",
+    w.IPEDS_JOB_CLASSIFICATION_MAPPING      AS "HR_IPEDS Job Classification Code",
+    w.IPEDS_JOB_CLASSIFICATION_MAPPING      AS "HR_IPEDS Job Classification Name",
+    NULL                                    AS "HR_New Employee Indicator",
+    w.TIME_TYPE                             AS "HR_Full or Part Time",
+    w.FTE                                   AS "HR_Full Time Equivalency",
+    NULL                                    AS "HR_EEO Category Code",
+    NULL                                    AS "HR_EEO Category Name",
+    NULL                                    AS "HR_On Leave",
+    w.AGE                                   AS "HR_Current Age",
+    NULL                                    AS "HR_Citizenship Indicator",
+    w.CITIZENSHIP_STATUS                    AS "HR_Citizenship Status",
+    w.GENDER                                AS "HR_Gender",
+    w.HISPANIC_OR_LATINO                    AS "HR_Hispanic Latino Ethnicity Indicator",
+    w.IPEDS_ETHNICITY                       AS "HR_IPEDS Ethnicity",
+    NULL                                    AS "HR_IPEDS Eth Desc",
+    NULL                                    AS "HR_Faculty Type",
+    w.HAS_TENURE                            AS "HR_Tenure",
+    w.ACADEMIC_TRACK_TYPES                  AS "HR_Academic Track Types",
+    w.ACADEMIC_TENURE_STATUSES              AS "HR_Academic Tenure Statuses",
+    NULL                                    AS "HR_Rank Order/Code",
+    w.ACADEMIC_RANK                         AS "HR_Academic Rank (Primary Academic Appointment)",
+    NULL                                    AS "HR_# of Current Academic Appointments",
+    w.PRIMARY_ACADEMIC_APPOINTMENT          AS "HR_Current Academic Appointments",
+    w."Total Base Pay Annualized - Amount"  AS "HR_Current Annual Base Pay",
+    NULL                                    AS "HR_Previous Annual Base Pay",
+    NULL                                    AS "HR_Core Total",
+    NULL                                    AS "HR_Benefit Total",
+    NULL                                    AS "HR_Freeze Year",
+    NULL                                    AS "HR_Freeze Date",
+    NULL                                    AS "HR_Freeze Desc",
+    -- Degree columns
+    NULL                                    AS "Deg_ID",
+    NULL                                    AS "Deg_Terminal Degree (Y/N)",
+    NULL                                    AS "Deg_Highest Degree Location",
+    w.HIGHEST_DEGREE_RECEIVED               AS "Deg_Highest Degree Level"
+FROM _raw.spreadsheets.workday_ipeds_fac_and_admin w
+LEFT JOIN freeze f
+    ON w.EMPLOYEE_ID = f.primary_instructor_id
+WHERE w.JOB_FAMILY_GROUP = 'Faculty Family Group'
+   OR f.primary_instructor_id IS NOT NULL;
+```
+
+## Cleaning
+
+```{r}
+df_build_person_latest <- df_build_person_latest |>
+  clean_names()
+
+df_cip_mapping <- df_cip_mapping |>
+  clean_names()
+
+df_coco_output <- df_coco_output |>
+  clean_names()
+
+df_course_freeze <- df_course_freeze |>
+  clean_names()
+
+df_ipeds_fac_and_admin <- df_ipeds_fac_and_admin |>
+  clean_names()
+
+df_hr_freeze <- df_hr_freeze |>
+  clean_names()
+
+
+```
+
+## Course Credit Hours Calculation
+
+```{r}
+df_credit_hours <- df_course_freeze |>
+  select(primary_instructor_id, course_identification, max_credits) |>
+  group_by(primary_instructor_id) |>
+  summarise(total_credits = sum(max_credits))
+```
+
+## Building Dataset
+
+```{r}
+df_cupa_dataset <- df_ipeds_fac_and_admin |>
+  clean_names() |>
+  select(intref, faculty_type, rank_code, base_pay_annualized, current_position_effective_date, original_hire_date, birth_date, gender, ipeds_ethnicity, citizenship_status, highest_degree_received, supervisory_organization) 
+
+df_cupa_dataset <- df_cupa_dataset |>
+  mutate(rank_code = as.character(rank_code)) |>
+  left_join(
+    df_hr_freeze |>
+      select(rank, rank_desc) |>
+      distinct(),
+    by = join_by(rank_code == rank),
+    relationship = "many-to-one"
+  )
+
+df_cupa_dataset <- df_cupa_dataset |>
+  left_join(
+    df_build_person_latest |>
+      select(intref, state_province_desc),
+    by = join_by(intref == intref)
+  )
+```
+
+| CUPA Field | R Data Source / Notes | Snowflake Source |
+|----------------|------------------------|-----------------------------|
+| `intref` | `d_number` from `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `facultyType` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `CIP` | From Jana; check email |  |
+| `rank` | rank_desc from `df_hr_freeze` | `_RAW.BANNER.FACULTY_RANK_HISTORY` |
+| `sal` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `paypercredit` |  |  |
+| `credithours` |  |  |
+| `yearofrank` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `yearofentry` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `yearofbirth` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `gender` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `ethnicity` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `H1Bstatus` | `df_ipeds_fac_and_admin`. Investigate alternative sources unless the employee is a citizen or naturalized citizen. | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+| `StateofResidence` | `df_build_person_latest` | `_STAGE.BUILD.PERSON_LATEST` |
+| `highestDegree` | `df_ipeds_fac_and_admin` | `_RAW.WORKDAY.DU_HR_FREEZE_2026` |
+
+: CUPA Faculty Reporting Data Sources
