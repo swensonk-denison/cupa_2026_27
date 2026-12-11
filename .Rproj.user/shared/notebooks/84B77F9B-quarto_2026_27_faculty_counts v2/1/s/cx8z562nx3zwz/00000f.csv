@@ -1,0 +1,1 @@
+"0","snowflake_con <- DBI::dbConnect(odbc::odbc(), dsn = ""Snowflake"", warehouse = ""COMPUTE_WH"")"

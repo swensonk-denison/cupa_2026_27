@@ -1,0 +1,36 @@
+"0","
+
+
+select
+    c.academic_period, 
+    c.academic_period_desc, 
+    c.course_reference_number, 
+    c.subject, c.course_number,
+    c.course_identification, 
+    c.title_short_desc, 
+    c.schedule, 
+    c.schedule_desc, 
+    c.status, 
+    c.status_desc,
+    c.department, 
+    c.department_desc, 
+    c.min_credits, 
+    c.max_credits, 
+    c.credit_hrs_ovr,
+    c.actual_enrollment, 
+    c.instructor_count, 
+    c.percentage_of_responsibility,
+    c.section_cross_list, 
+    c.cross_list1_crn, 
+    c.cross_list2_crn, 
+    c.cross_list3_crn,
+    c.primary_instructor_id, 
+    c.primary_instructor, 
+    c.primary_instructor_dept,
+    c.instructor2_id, 
+    c.instructor2, 
+    c.instructor3_id, 
+    c.instructor3,
+    c.freeze_date
+from _RAW.BANNER.DU_ODS_DU_COURSE_FREEZE_20260922 c
+where c.academic_period = '202640';"
