@@ -1,0 +1,42 @@
+"0","
+
+
+select
+    w.employee_id as intref, 
+    w.faculty_type, 
+    w.tenure, 
+    w.academic_track_types, 
+    w.academic_tenure_statuses,
+    w.""Academic Rank (Primary Academic Appointment)"" as academic_rank, 
+    w.""Rank Order/Code"" as rank_code,
+    w.employee_type, 
+    w.employee_status, 
+    w.full_or_part_time,
+    w.full_time_equivalency,
+    w.current_annual_base_pay, 
+    w.current_hourly_rate, 
+    w.number_of_pays, 
+    w.position_contract_type_desc,
+    w.original_hire_date, 
+    w.current_hire_date, 
+    w.current_position_effective_date,
+    w.academic_tenure_track_start_date,
+    w.academic_tenure_date,
+    w.birth_date, 
+    w.gender, 
+    w.ipeds_ethnicity, 
+    w.primary_ethnicity_desc, 
+    w.citizenship_status,
+    w.ipeds_job_classification_name, 
+    w.supervisory_organization, 
+    w.position_title, 
+    w.freeze_date,
+    i.academic_rank_mapping, 
+    i.highest_degree_received, 
+    i.degrees, 
+    i.annual_work_period,
+    i.""Academic Unit - Primary Appointment"" as academic_unit,
+    i.""Total Base Pay Annualized - Amount"" as base_pay_annualized
+from _RAW.WORKDAY.DU_HR_FREEZE_2026 w
+left join _RAW.SPREADSHEETS.WORKDAY_IPEDS_FAC_AND_ADMIN i on i.employee_id = w.employee_id
+where w.faculty_type is not null;"

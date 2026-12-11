@@ -87,6 +87,7 @@ where w.faculty_type is not null;
 ```
 
 ## Course Data
+
 ```{sql}
 #| connection: snowflake_con
 #| output.var: df_course_freeze
@@ -126,7 +127,6 @@ from _RAW.BANNER.DU_ODS_DU_COURSE_FREEZE_20260922 c
 where c.academic_period = '202640';
 ```
 
-
 ## Cleaning Data
 
 ```{r}
@@ -142,7 +142,6 @@ df_course_freeze <- df_course_freeze |>
 df_build_person_latest <- df_build_person_latest |>
   clean_names()
 ```
-
 
 ## Course Credit Hours Calculation
 
@@ -166,6 +165,19 @@ df_credit_hours <- df_course_freeze |>
     total_courses = n_distinct(course_reference_number),
     total_credits = sum(max_credits, na.rm = TRUE),
     .groups = "drop"
+  )
+
+df_credit_hours <- df_credit_hours |>
+  left_join(
+    df_faculty_counts |>
+      select(employee_id, last_name, first_name, middle_name) |>
+      distinct(),
+    by = join_by(primary_instructor_id == employee_id),
+    relationship = "many-to-one"
+  ) |>
+  relocate(
+    last_name, first_name, middle_name,
+    .after = primary_instructor_id
   )
 
 ```
@@ -193,8 +205,12 @@ df_cupa_dataset <- df_faculty_counts |>
   ) |>
   select(
     intref,
+    last_name,
+    first_name,
+    middle_name,
     facultyType,
     job_family,
+    fte,
     CIP,
     rank_desc,
     sal,
@@ -262,7 +278,7 @@ df_cupa_dataset <- df_cupa_dataset |>
   relocate(StateofResidence, .after = H1Bstatus)
 ```
 
-### Re-Coding Fields 
+### Re-Coding Fields
 
 ```{r}
 df_cupa_dataset <- df_cupa_dataset |>
@@ -323,6 +339,137 @@ df_cupa_dataset <- df_cupa_dataset |>
       TRUE ~ "Unknown"
     )
   )
+
+df_cupa_dataset <- df_cupa_dataset |>
+  select(-any_of("annual_work_period")) |>
+  left_join(
+    df_ipeds_fac_and_admin |>
+      select(intref,
+             annual_work_period
+      ) |>
+      distinct(),
+    by = join_by(intref),
+    relationship = "many-to-one"
+  ) |>
+  relocate(annual_work_period, .after = fte)
+
+df_cupa_dataset <- df_cupa_dataset |>
+  mutate(
+    contract_months = as.integer(
+      str_extract(
+        annual_work_period,
+        regex("\\d+(?=\\s*months?)", ignore_case = TRUE)
+      )
+    )
+  ) |>
+  relocate(contract_months, .after = annual_work_period)
+
+# adding a facultyType
+df_cupa_dataset <- df_cupa_dataset |>
+  mutate(
+    facultyType = case_when(
+      
+      # Adjunct faculty
+      job_family == "Adjunct Faculty" &
+        total_credits > 0 ~ "AD",
+      
+      # Faculty below 0.75 FTE teaching credit-bearing courses
+      job_family %in% c(
+        "Faculty Tenure/Tenure Track",
+        "Faculty Non-Tenure Track"
+      ) &
+        fte < 0.75 &
+        total_credits > 0 ~ "AD",
+      
+      # Exclude visiting faculty from full-time reporting
+      str_detect(
+        coalesce(rank_desc, ""),
+        regex("visiting", ignore_case = TRUE)
+      ) ~ NA_character_,
+      
+      # Tenured and tenure-track faculty
+      job_family == "Faculty Tenure/Tenure Track" &
+        fte >= 0.75 &
+        contract_months >= 9 ~ "TT",
+      
+      # Non-tenure-track research faculty
+      job_family == "Faculty Non-Tenure Track" &
+        fte >= 0.75 &
+        contract_months >= 9 &
+        str_detect(
+          coalesce(rank_desc, ""),
+          regex("research", ignore_case = TRUE)
+        ) ~ "NR",
+      
+      # Non-tenure-track teaching faculty
+      job_family == "Faculty Non-Tenure Track" &
+        fte >= 0.75 &
+        contract_months >= 9 &
+        rank_desc %in% c(
+          "Professor",
+          "Associate Professor",
+          "Assistant Professor",
+          "Instructor",
+          "Lecturer"
+        ) ~ "NT",
+      
+      TRUE ~ NA_character_
+    )
+  )
+
+# adding a column to flag if what rows should get a manual review.
+df_cupa_dataset <- df_cupa_dataset |>
+  mutate(
+    facultyType_check = case_when(
+      
+      is.na(job_family) ~
+        "Missing job family",
+      
+      is.na(fte) ~
+        "Missing FTE",
+      
+      str_detect(
+        job_family,
+        regex("admin|sos", ignore_case = TRUE)
+      ) & total_credits > 0 ~
+        "Staff or administrator teaching; review adjunct eligibility",
+      
+      str_detect(
+        job_family,
+        regex("admin|sos", ignore_case = TRUE)
+      ) ~
+        "Staff or administrator; review exclusion",
+      
+      str_detect(
+        coalesce(rank_desc, ""),
+        regex("visiting", ignore_case = TRUE)
+      ) & facultyType %in% "AD" ~
+        "Visiting faculty; confirm adjunct eligibility",
+      
+      str_detect(
+        coalesce(rank_desc, ""),
+        regex("visiting", ignore_case = TRUE)
+      ) ~
+        "Visiting faculty; exclude from full-time reporting",
+      
+      facultyType %in% "AD" & (is.na(sal) | sal == 0) ~
+        "Adjunct compensation missing",
+      
+      facultyType %in% "AD" ~
+        "Validate adjunct appointment and compensation",
+      
+      is.na(rank_desc) ~
+        "Missing academic rank",
+      
+      is.na(facultyType) ~
+        "Unable to classify faculty type",
+      
+      TRUE ~ NA_character_
+    )
+  ) |>
+  relocate(facultyType_check, .after = facultyType)
+
+
 ```
 
 | CUPA Field | R Source Column | Source | Outstanding Work |
@@ -346,7 +493,7 @@ df_cupa_dataset <- df_cupa_dataset |>
 : CUPA Faculty Reporting Data Sources
 
 | Citizenship Status | CUPA Code | Rationale |
-|---|---|---|
+|------------------------|------------------------|------------------------|
 | Citizen (United States of America) | `No` | Does not require an H-1B visa |
 | Permanent Resident (United States of America) | `No` | Does not require an H-1B visa |
 | Naturalized Citizen (United States of America) | `No` | Does not require an H-1B visa |
@@ -354,48 +501,118 @@ df_cupa_dataset <- df_cupa_dataset |>
 | Temporary Resident (United States of America) | `Unknown` | May hold an H-1B or another visa classification |
 | `NA` | `Unknown` | Missing citizenship information |
 
-: Citizenship Status to CUPA H-1B Status Crosswalk {#tbl-cupa-h1b-crosswalk}
+: Citizenship Status to CUPA H-1B Status Crosswalk
 
 # Data to check with Kim
 
 ```{r}
-library(openxlsx2)
-
 write_xlsx(
   list(
     CUPA_Faculty = df_cupa_dataset,
-
+    
+    # Admin | SOS
     job_family_check = df_cupa_dataset |>
       filter(
         str_detect(job_family, regex("admin|sos", ignore_case = TRUE))
-      )
+      ),
+    # Rank Hand Check
+    job_rank_check = df_cupa_dataset |>
+      filter(
+        str_detect(rank, regex("Hand Check", ignore_case = TRUE))
+      ),
+    # Rank Hand Check
+    contract_check = df_cupa_dataset |>
+      filter(is.na(contract_months) | contract_months < 9) 
   ),
   file = "check_CUPA_Faculty_2026.xlsx"
 )
 ```
 
-what rank should people who are sos casual get? (academic_rank in faculty counts)
-D02014795
+## Odd contract lengths
 
-filter to remove these people, or give them instructor
+```{r}
 
-what rank should admin get? (academic_rank in faculty counts)
-D01013806
+```
 
-double check that the data source is right
+- Data source is right, and I have a few questions about some of the folks, maybe these people shouldn't be in faculty counts to begin with.
 
-highest degree?
+- what rank should people who are sos casual / admin get? (academic_rank in faculty counts)
 
-Double check that the file I'm using is right.
+  - I believe you said that they should be filtered out of the data set.
 
-how do we resolve people who are tenure and have no yearofrank value?
-D02014795
+- What about Visiting Assistant Professor?
 
-double check file
+- How do we resolve people who are tenured and have no yearofrank value?
 
-Do independent study courses count towards faculty credit load?
-D00165912
+  - D01629312
+  - D00041253
+  - D00007429
 
-we don't pay per credit; we might not need this as this is based on credits; music instructors might be the only folks we need to look at
+- Lecturers/Instructors/
 
-Actually meant to share this with you! I had a really cool conversation with Art Steinmetz (former CEO of Oppenheimer and on the Board of Trustees for Denison) and he has been building Shiny apps to help with enrollment numbers. He mentioned that with “RushTok” TikTok videos that schools like Denison are struggling with getting people to apply…or something along those lines
+  - If they are 1.0 FTE , they get non-tenure-track teaching faculty, if they are less than .75 FTE they are reoprted as adjuct/pay-per-credit/part-time faculty
+
+- Where do I report instructors/tutors paid by the hour for non-credit courses?
+
+  - Do not report those who teach non-credit courses in FS
+
+- 
+
+  ## Faculty Reporting Population
+
+  All faculty information must reflect employment status as of November 1, the survey effective date.
+
+  ### Full-Time Faculty Inclusion Criteria (TT, NTT, NTR)
+
+  Include:
+
+  - Professors, associate professors, assistant professors, new assistant professors, instructors, and research scientists with faculty status.
+  - Faculty with annual contracts of at least nine months and teaching/research responsibilities representing at least 50% of their duties.
+  - Clinical faculty meeting the teaching/research requirement, whose primary appointment is with the reporting institution and whose entire base salary is available.
+  - Department heads and chairs with full-time faculty status. Do not adjust salaries for reduced teaching loads.
+  - Faculty on sabbatical, using their regular non-sabbatical salary.
+  - Faculty with co-employers when the reporting institution funds most of their salary. Report their entire salary.
+  - Coaches with faculty status whose teaching/research duties exceed half time, independent of coaching duties.
+  - Librarians with faculty status whose primary duties involve teaching/research for a degree-related program.
+  - Furloughed faculty.
+
+  ### Full-Time Faculty Exclusion Criteria
+
+  Exclude:
+
+  - Faculty with less than 0.75 FTE; report as adjunct faculty when eligible.
+  - Temporary full-time faculty, including semester appointments.
+  - Visiting faculty.
+  - Postdoctoral scholars.
+  - Sabbatical replacements.
+  - Faculty on phased retirement receiving reduced salaries.
+  - Faculty whose salaries are primarily funded by a co-employer.
+  - Faculty compensated through bookkeeping entries rather than full cash transactions.
+  - Military faculty paid under a different salary scale.
+  - Librarians whose primary duties are library-related.
+  - Deans, associate/assistant deans, registrars, and other administrators, regardless of faculty status.
+  - Vacant, acting, interim, laid-off, or outsourced faculty.
+  - Faculty receiving stipends instead of salaries.
+  - Future faculty not yet on payroll as of November 1.
+
+  ### Adjunct Faculty Inclusion Criteria (AD)
+
+  Include faculty who:
+
+  - Are hired to teach specific courses.
+  - Are paid on a course-by-course basis or have less than 0.75 FTE.
+  - Are working for the institution as of November 1.
+  - Teach credit-bearing courses, regardless of the number of courses taught.
+
+  Students and staff who also teach as adjunct faculty may be included, provided their employment or student status does not result in a different compensation rate.
+
+  Exclude adjunct faculty who exclusively teach non-credit courses.
+
+| CUPA Code | Faculty Type | General Classification |
+|------------------------|------------------------|------------------------|
+| `TT` | Tenured/Tenure-Track | Eligible full-time tenured or tenure-track faculty |
+| `NT` | Non-Tenure-Track Teaching | Eligible full-time non-tenure-track teaching faculty |
+| `NR` | Non-Tenure-Track Research | Eligible full-time non-tenure-track research faculty |
+| `AD` | Adjunct | Eligible pay-per-course or part-time instructional faculty |
+
+: CUPA Faculty Type Classification

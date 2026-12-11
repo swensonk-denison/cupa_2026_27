@@ -1,0 +1,15 @@
+"0","write_xlsx(
+  list(
+    CUPA_Faculty = df_cupa_dataset,
+
+    job_family_check = df_cupa_dataset |>
+      filter(
+        str_detect(job_family, regex(""admin|sos"", ignore_case = TRUE))
+      )
+  ),
+  file = ""check_CUPA_Faculty_2026.xlsx""
+)
+"
+"2","Error in wb$clone()$save(file = file, overwrite = overwrite, path = path,  : 
+  Failed to save workbook
+"

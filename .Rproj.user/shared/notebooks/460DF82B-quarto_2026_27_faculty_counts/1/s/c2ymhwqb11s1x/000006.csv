@@ -1,0 +1,13 @@
+"0","
+
+
+select 
+  p.id as intref, 
+  p.state_province, 
+  p.state_province_desc, 
+  p.address_type, 
+  p.address_type_desc,
+  p.visa_type, 
+  p.visa_type_desc
+from _STAGE.BUILD.PERSON_LATEST p
+where p.id in (select employee_id::varchar from _RAW.WORKDAY.DU_HR_FREEZE_2026 where faculty_type is not null);"
